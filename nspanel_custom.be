@@ -1,4 +1,5 @@
 # Sonoff NSPanel Tasmota driver v0.47 | code by blakadder and s-hadinger
+# Extended with ButtonHandler and Thermostat
 var mode = "NSPanel"
 import persist
 var devicename = tasmota.cmd("DeviceName")["DeviceName"]
@@ -6,6 +7,10 @@ persist.tempunit = tasmota.get_option(8) == 1 ? "F" : "C"
 if persist.has("dim")  else   persist.dim = "1"  end
 var loc = persist.has("loc") ? persist.loc : "North Pole"
 var weather_interval = persist.has("weather_interval") ? persist.weather_interval : "60"
+
+# Thermostat persist settings
+if !persist.has("t_setpoint") persist.t_setpoint = 22.0 end
+if !persist.has("t_enabled") persist.t_enabled = true end
 persist.save() # save persist file until serial bug fixed
 
   var widget = {
@@ -37,9 +42,9 @@ class NSPanel : Driver
   # set thermostat options
   static atc = { 
     "id":     "thermostat",
-    "outlet": "0",  # outlet to use for trigger
+    "outlet": "1",  # outlet 1 = Relay2 for thermostat
     "etype":  "hot", # hot or cold
-    "mirror":  false, # if true Tasmota will resend triggers as commands to keep the state on screen
+    "mirror":  true, # if true Tasmota will resend triggers as commands to keep the state on screen
   }
 
   static types = {
@@ -60,13 +65,21 @@ class NSPanel : Driver
   static header = bytes('55AA') 
 
   var ser  # create serial port object
+  var thermostat_handler  # reference to thermostat for message forwarding
        
   # intialize the serial port, if unspecified Tx/Rx are GPIO 16/17
   def init(tx, rx)
     if !tx   tx = 16 end
     if !rx   rx = 17 end
     self.ser = serial(rx, tx, 115200, serial.SERIAL_8N1)
+    self.thermostat_handler = nil  # will be set later
     tasmota.add_driver(self)
+  end
+  
+  # Set thermostat handler reference
+  def set_thermostat_handler(handler)
+    self.thermostat_handler = handler
+    log("NSP: Thermostat handler registered", 3)
   end
 
   # determine type of message
@@ -131,7 +144,6 @@ class NSPanel : Driver
     print("NSP: Sent =", payload)
     var payload_bin = self.encode(payload)
     self.ser.write(payload_bin)
-    # print("NSP: Sent =", payload)
     log("NSP: NSPanel payload sent = " + str(payload_bin), 3)
   end
 
@@ -145,7 +157,6 @@ class NSPanel : Driver
   def sendnx(payload)
     var payload_bin = self.encodenx(payload)
     self.ser.write(payload_bin)
-    # print("NSP: Sent =", payload_bin)
     log("NSP: Nextion command sent = " + str(payload_bin), 3)
   end
 
@@ -255,7 +266,6 @@ class NSPanel : Driver
     var cl = webclient()
     var url = "http://wttr.in/" + loc + '?format=j2'
     cl.set_useragent("curl/7.72.0")
-    # cl.set_follow_redirects(true)  # Not available in all Tasmota versions
     cl.begin(url)
     if cl.GET() == "200" || cl.GET() == 200
       var b = json.load(cl.get_string())
@@ -280,7 +290,6 @@ class NSPanel : Driver
 
   # commands to populate an empty screen, should be executed when screen initializes
   def screeninit()
-    # self.send('{"queryInfo":"version"}')
     self.send('{"HMI_ATCDevice":{"ctype":"device","id":"' + self.atc['id'] + '","outlet":' + self.atc['outlet'] + ',"etype":"' + self.atc['etype'] + '"}')
     self.send('{"relation":[{"ctype":"device","id":"panel","name":"' + devicename + '","online":true}]}')
     self.send('{"HMI_dimOpen":' + persist.dim + '}')
@@ -288,6 +297,10 @@ class NSPanel : Driver
     self.set_power()
     self.set_weather()
     self.draw()
+    # Send initial thermostat state to display (if handler is set)
+    if self.thermostat_handler != nil
+      self.thermostat_handler.send_to_display()
+    end
     tasmota.cmd("State")
     tasmota.cmd("TelePeriod")
   end
@@ -319,6 +332,10 @@ class NSPanel : Driver
                 else 
                 var jm = string.format("{\"NSPanel\":%s}",msg.asstring())
                 tasmota.publish_result(jm, "RESULT")
+                # Forward message to thermostat for parsing (if handler is set)
+                if self.thermostat_handler != nil
+                  self.thermostat_handler.parse_display_message(msg.asstring())
+                end
                 end
               end
           end
@@ -331,7 +348,7 @@ class NSPanel : Driver
       end
     end
   end
-end      
+end       
 
 #########################################
 # CUSTOM EXTENSION: ButtonHandler Class
@@ -427,6 +444,222 @@ class ButtonHandler : Driver
 end
 
 #########################################
+# CUSTOM EXTENSION: Thermostat Class
+#########################################
+
+class Thermostat : Driver
+  var setpoint          # target temperature
+  var hysteresis        # hysteresis in °C
+  var min_cycle_time    # minimum time between relay switches (ms)
+  var frost_protection  # minimum temperature
+  var current_temp      # current room temperature
+  var heating           # heating state
+  var last_switch_time  # timestamp of last relay switch
+  var enabled           # thermostat enabled/disabled
+  var send_callback     # callback function for sending to display
+  var last_message_time # TS des letzten Sendens
+  
+  def init()
+    self.setpoint = persist.t_setpoint
+    self.hysteresis = 0.5
+    self.min_cycle_time = 180000  # 3 minutes in ms
+    self.frost_protection = 10.0
+    self.current_temp = 20.0
+    self.heating = false
+    self.last_switch_time = 0
+    self.enabled = persist.t_enabled
+    self.send_callback = nil  # will be set later
+    self.last_message_time = 0
+    
+    tasmota.add_driver(self)
+    log("Thermostat: Initialized - Setpoint=" + str(self.setpoint) + "°C, Hysteresis=" + str(self.hysteresis) + "°C", 3)
+  end
+  
+  # Set callback function for display updates
+  def set_send_callback(callback) # nsp.send(payload)
+    self.send_callback = callback
+    log("Thermostat: Send callback registered", 3)
+  end
+  
+  # Parse display messages for thermostat control
+  def parse_display_message(msg_string)
+    import json
+    var payload = json.load(msg_string)
+    if payload == nil
+      return
+    end
+
+    if(tasmota.millis() - self.last_message_time) < 1000
+     log("Thermostat: Ignoring echo message", 4)
+     return
+    end
+    
+    # # Ignoriere während User am Slider zieht (ATCMode = 0)
+    # if payload.has("ATCMode") && payload["ATCMode"] == 1
+    #   # Nur verarbeiten wenn ATCExpect sich geändert hat UND 
+    #   # genug Zeit vergangen ist seit letzter Nachricht
+    #   var now = tasmota.millis()
+    #   if (now - self.last_message_time) < 500
+    #     log("Thermostat: User still adjusting, ignoring", 4)
+    #     self.last_message_time = now
+    #     return
+    #   end
+    #   self.last_message_time = now
+    # end
+
+
+    # Check for ATC (thermostat) messages
+    if payload.has("ATCExpect0")
+      var target = real(payload["ATCExpect0"])
+      if target != self.setpoint
+        log("Thermostat: Display setpoint changed to " + str(target) + "°C", 3)
+        self.set_setpoint(target)
+      end
+    end
+    
+    if payload.has("ATCEnable")
+      var enabled = payload["ATCEnable"] == 1
+      if enabled != self.enabled
+        log("Thermostat: Display " + (enabled ? "enabled" : "disabled"), 3)
+        self.set_enabled(enabled)
+      end
+    end
+  end
+  
+  # Send current thermostat state to display
+  def send_to_display()
+    if self.send_callback == nil
+      log("Thermostat: Send callback not set, cannot send to display", 2)
+      return
+    end
+    
+    import string
+    # Send ATC parameters to display
+    var atc_mode = self.enabled ? 1 : 0
+    #var atc_mode = 1
+    var payload = string.format(
+      '{"ATCMode":%d,"ATCExpect0":%.1f,"ATCEnable":%d}',
+      atc_mode,
+      self.setpoint,
+      self.enabled ? 1 : 0
+    )
+    log("Thermostat: Sending to display: " + payload, 3)
+    self.send_callback(payload)
+    self.last_message_time = tasmota.millis()
+  end
+  
+  # Update current temperature from sensor
+  def update_temperature(temp)
+    self.current_temp = temp
+    log("Thermostat: Temperature updated to " + str(temp) + "°C", 4)
+    self.control()
+  end
+  
+  # Set new setpoint temperature
+  def set_setpoint(temp)
+    # Enforce frost protection minimum
+    if temp < self.frost_protection
+      temp = self.frost_protection
+      log("Thermostat: Setpoint clamped to frost protection minimum " + str(self.frost_protection) + "°C", 3)
+    end
+    
+    self.setpoint = temp
+    persist.t_setpoint = temp
+    persist.save()
+    log("Thermostat: Setpoint changed to " + str(self.setpoint) + "°C", 3)
+    self.send_to_display()
+    self.control()
+  end
+  
+  # Enable/disable thermostat
+  def set_enabled(state)
+    self.enabled = state
+    #persist.t_enabled = state
+    #persist.save()
+    
+    if !state
+      # Turn off heating when disabled
+      if self.heating
+        tasmota.cmd("Power2 OFF")
+        self.heating = false
+      end
+      log("Thermostat: Disabled", 3)
+    else
+      log("Thermostat: Enabled", 3)
+      self.control()
+    end
+    
+    self.send_to_display()
+  end
+  
+  # Main thermostat control logic
+  def control()
+    if !self.enabled
+      return
+    end
+    
+    var now = tasmota.millis()
+    var time_since_switch = now - self.last_switch_time
+    
+    # Apply frost protection
+    var target = self.setpoint
+    if target < self.frost_protection
+      target = self.frost_protection
+    end
+    
+    # Calculate heating thresholds
+    var heat_on_temp = target - self.hysteresis
+    var heat_off_temp = target + self.hysteresis
+    
+    log("Thermostat: Current=" + str(self.current_temp) + "°C, Target=" + str(target) + "°C, Heating=" + str(self.heating), 4)
+    
+    # Heating logic with hysteresis
+    if !self.heating
+      # Turn heating ON if below lower threshold
+      if self.current_temp < heat_on_temp
+        # Check minimum cycle time
+        if time_since_switch >= self.min_cycle_time || self.last_switch_time == 0
+          tasmota.cmd("Power2 ON")
+          self.heating = true
+          self.last_switch_time = now
+          log("Thermostat: Heating ON - Temp " + str(self.current_temp) + "°C < " + str(heat_on_temp) + "°C", 3)
+        else
+          var wait_time = (self.min_cycle_time - time_since_switch) / 1000
+          log("Thermostat: Waiting " + str(wait_time) + "s before next switch", 4)
+        end
+      end
+    else
+      # Turn heating OFF if above upper threshold
+      if self.current_temp > heat_off_temp
+        # Check minimum cycle time
+        if time_since_switch >= self.min_cycle_time
+          tasmota.cmd("Power2 OFF")
+          self.heating = false
+          self.last_switch_time = now
+          log("Thermostat: Heating OFF - Temp " + str(self.current_temp) + "°C > " + str(heat_off_temp) + "°C", 3)
+        else
+          var wait_time = (self.min_cycle_time - time_since_switch) / 1000
+          log("Thermostat: Waiting " + str(wait_time) + "s before next switch", 4)
+        end
+      end
+    end
+  end
+  
+  # Get current status as JSON
+  def get_status()
+    import string
+    var status = string.format(
+      '{"current":%.1f,"setpoint":%.1f,"heating":%s,"enabled":%s}',
+      self.current_temp,
+      self.setpoint,
+      self.heating ? "true" : "false",
+      self.enabled ? "true" : "false"
+    )
+    return status
+  end
+end
+
+#########################################
 # Initialize Drivers
 #########################################
 
@@ -434,6 +667,13 @@ nsp = NSPanel()
 
 # Initialize ButtonHandler with 1500ms timeout 200ms debounce for Button1
 btn_handler = ButtonHandler(1500, 200)
+
+# Initialize Thermostat
+thermostat = Thermostat()
+
+# Wire up dependencies (Unidirectional: NSPanel → Thermostat)
+nsp.set_thermostat_handler(thermostat)
+thermostat.set_send_callback(/payload -> nsp.send(payload))
 
 # Add rule for Button1 toggle functionality
 tasmota.add_rule("Button1#State", /value -> btn_handler.handle_button(1, value))
@@ -529,11 +769,55 @@ end
 
 tasmota.add_cmd('NSPWInterval', setWInterval)
 
-# set displayed indoor temperature to value:int
+#########################################
+# Thermostat Commands
+#########################################
+
+# Set thermostat setpoint
+def set_thermostat_setpoint(cmd, idx, payload)
+  var temp = real(payload)
+  thermostat.set_setpoint(temp)
+  tasmota.resp_cmnd_str(thermostat.get_status())
+end
+
+tasmota.add_cmd('ThermostatSetpoint', set_thermostat_setpoint)
+
+# Enable/disable thermostat
+def set_thermostat_enable(cmd, idx, payload)
+  var state = payload == "1" || payload == "ON" || payload == "on"
+  thermostat.set_enabled(state)
+  tasmota.resp_cmnd_str(thermostat.get_status())
+end
+
+tasmota.add_cmd('ThermostatEnable', set_thermostat_enable)
+
+# Get thermostat status
+def get_thermostat_status(cmd, idx, payload)
+  tasmota.resp_cmnd_str(thermostat.get_status())
+end
+
+tasmota.add_cmd('ThermostatStatus', get_thermostat_status)
+
+#########################################
+# Temperature handling
+#########################################
+
+# Set displayed indoor temperature and update thermostat
 def set_temp(value)
-  var temp_payload = '{"temperature":' + str(value) + ',"tempUnit":"' + persist.tempunit + '"}'
+  import math
+  import string
+  # Round to 1 decimal place
+  var temp = real(value)
+  var temp_rounded = math.round(temp * 10) / 10.0
+  
+  # Update display with 1 decimal place - use "C" not "°C" for tempUnit
+  var temp_str = string.format("%.1f", temp_rounded)
+  var temp_payload = '{"temperature":' + temp_str + ',"tempUnit":"C"}'
   log('NSP: Indoor temperature set with ' + temp_payload, 3)
   nsp.send(temp_payload)
+  
+  # Update thermostat
+  thermostat.update_temperature(temp_rounded)
 end
 
 tasmota.add_rule("Tele#ANALOG#Temperature1", set_temp) # rule to run set_temp on teleperiod
@@ -560,9 +844,10 @@ end
 
 tasmota.cmd("Rule3 1") # needed until Berry bug fixed
 tasmota.cmd("State")
+tasmota.cmd("WebLog 4")
 #tasmota.cmd("SetOption1 1") # allow button multipress
 #tasmota.cmd("SetOption13 1") # Allow immediate action on single button press
-tasmota.cmd("SetOption73 1") # 1: detach button from relais
+tasmota.cmd("SetOption73 1") # 1: detach buttons from relays
 tasmota.cmd("ButtonDebounce 100") # Buttons Debounce 100ms
 #tasmota.cmd("ButtonTopic 0") # Buttons trigger local rules 
 tasmota.add_rule("Time#Minute", /-> nsp.set_clock()) # set rule to update clock every minute
