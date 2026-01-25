@@ -1,4 +1,7 @@
 # NSPanel Hacking
+Fork of [Blakadders](https://github.com/blakadder/nspanel) tasmota implementation for the Sonoff NSPanel.
+
+## Blakadder Docs
 Sonoff NSPanel protocol and hacking information and Tasmota Berry driver.
 
 NSPanel protocol [manual](https://blakadder.github.io/nspanel/)
@@ -7,8 +10,110 @@ Tasmota driver [`nspanel.be`](https://github.com/blakadder/nspanel/blob/main/nsp
 
 [Installation and configuration for Tasmota](https://templates.blakadder.com/sonoff_NSPanel.html)
 
-<a href="https://paypal.me/tasmotatemplates" target="_blank"><img src="https://img.shields.io/static/v1?logo=paypal&label=&message=donate&color=slategrey"></a>
-<a href="https://ko-fi.com/S6S650JEK" target="_blank"><img src="https://img.shields.io/static/v1?logo=kofi&label=&message=buy%20me%20a%20coffee&color=FBAA19&labelColor=434B57"></a>
+## Original Blakadder Features
+- NSPanel Display-Control
+- Weather-Integration (wttr.in)
+- Widget-Support
+- Clock & Date sync
+- Wifi Status
+- Nextion-Commando Support
+
+## Custom Features
+Implementation in Berry-Script [`nspanel_custom.be`](https://github.com/hamauSGK/nspanel/blob/nspanel_sgeyer/nspanel_custom.be)
+
+Buttons are detached from Relays, Relays are controlled by berry script!
+
+### **Astable Relay on Button1 Toggle**
+A press on Button1 switches ON Relay1, the relay switches OFF automatically after 1,5s (ButtonHandler). A second button press within 1,5s switches the Relay1 OFF immediately.
+
+### **Thermostat on Relay2**
+The thermostat uses the internal temperature sensor and triggers Relay2 that is connected to the underfloor heating system.
+Updated on TelePeriod (each 1 minute)
+
+#### Settings
+- **Set-Temperature**: set via display oder tasmota command (default: 22°C)
+- **Hysteresis**: 0,5°C
+- **frost protection**: min. 10°C
+- **min. time between relay switches**: 3 min
+
+#### Commands (console)
+
+```bash
+# Solltemperatur setzen (16-30°C, Minimum 10°C Frostschutz)
+ThermostatSetpoint 21.5
+
+# Thermostat aktivieren/deaktivieren
+ThermostatEnable 1    # oder ON
+ThermostatEnable 0    # oder OFF
+
+# Status abfragen
+ThermostatStatus
+```
+**Status-Ausgabe Beispiel:**
+```json
+{"current":20.5,"setpoint":22.0,"heating":true,"enabled":true}
+```
+
+
+```bash
+# Sensor calibration
+AdcGpio38
+```
+**Status-Ausgabe Beispiel:**
+```json
+ {"AdcGpio38":[11200,10000,3950,0]}
+```
+```bash
+# Sensorkalibration Data type MF52A
+# 11200: Vorwiderstand (Spannungsteiler)
+# 10000: R25 = 10k
+# 3950: beta-Wert 
+# 0: don't care
+```
+
+## Persistency
+
+### NSPanel
+- dim (dim status)
+- loc (location)
+- weather_interval
+- tempunit
+
+### Thermostat
+- t_setpoint
+- t_enabled
+
+## Architektur
+### Klassen-Struktur
+
+```
+NSPanel (Blakadder Original)
+  ├─ Display-Kommunikation
+  ├─ Wetter-Updates
+  └─ Widget-Verwaltung
+
+ButtonHandler (Custom)
+  └─ Toggle-Logik für Button1
+
+Thermostat (Custom)
+  ├─ Temperatur-Regelung
+  ├─ Relay2-Steuerung
+  └─ Display-Integration
+```
+
+### Dependency Injection (Unidirektional)
+
+```
+NSPanel
+  ├→ thermostat_handler (Referenz zu Thermostat)
+  └→ send() Methode
+
+Thermostat
+  └→ send_callback (Lambda zu nsp.send)
+
+ButtonHandler
+  └→ Komplett unabhängig
+```
 
 ## Resources
 
@@ -23,5 +128,8 @@ Tasmota driver [`nspanel.be`](https://github.com/blakadder/nspanel/blob/main/nsp
  - `eu-background.xcf` - Gimp format XCF file to help you layout your custom UI.  Set as the background image in Nextion Editor then use `vis <id>,0` to hide it.  It shows the section of the screen which is hidden by the bezel in the EU version.  The alignment marks take this in to account, so the centre intersection in the image is the centre of the screen on the real device.
 
 ## To-do List
-- [ ] Home Assistant trigger discovery for scene widgets
+- [ ] persistency
+- [ ] AdcParam1 command is deprecated for tasmota v15.2.0 -> new command: AdcGpio38, should be changed in template 
+- [ ] Send MQTT message on Button2 press (e.g for "Ins Bett geh Taster")
 - [ ] Home Assistant blueprint? for thermostat page 
+- [ ] scheduled set temperature - Home-Assistant integration
