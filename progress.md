@@ -21,8 +21,21 @@
 ## Prüfung
 - In Berry (32-Bit-int, Upstream-Quellcode) mit simuliertem Tasmota getestet: Neustart, Hysterese, Frostschutz, Sensorausfall, Überlauf, Button1.
 - Test-Fallen: Upstream-Berry kennt `map.has()` nicht (Tasmota schon), und Überschreiben von `print` lässt den Interpreter abstürzen.
+- Am Panel getestet (2026-12-23, Tasmota 15.2.0, ohne Netzspannungsteil): dieselben Fälle bestanden, der Neustart-Fehler war mit dem alten Skript reproduzierbar. Temperatur und Button1 dabei über den Konsolenbefehl `Br` simuliert.
+- Button1 physisch gedrückt: Impuls von rund 1,5 s bestätigt.
+- Upload per HTTP: Nach einem Neustart zuerst `/ufsd` aufrufen, sonst scheitert `/ufsu` mit "Not enough space".
+
+## Display-Protokoll (am Panel gemessen)
+- Das Nachrichtenende kommt aus dem Längenfeld (Byte 3-4). Die Suche nach dem letzten `}` scheitert, wenn ein CRC-Byte 0x7D ist (so bei 21 °C im manuellen Modus).
+- `split_55()` liefert die neueste Nachricht zuerst, daher wird die Liste rückwärts verarbeitet.
+- Steht `ATCEnable:1` mit in der Nachricht, ignoriert das Display `ATCExpect0`. Beides wird getrennt gesendet.
+- Auf `ATCEnable:1` antwortet das Display mit Modus und Sollwert (Echo). Nachkommastellen schneidet es ab.
+- Echos werden über den Vergleich der ganzen Grade erkannt. Änderungen vom Display werden nicht zurückgesendet.
+- Verworfene Hypothese: Das Echo hängt an `ATCMode:1`.
+- Von Hand bestätigt: 10 Änderungen im Abstand von rund 0,6 s, alle übernommen, Endwert 21 °C.
 
 ## Offen
-- Test am Gerät.
-- Am Gerät zu prüfen: Das Skript sendet `ATCMode:1` (Auto), wertet aber nur `ATCExpect0` (manuell) aus.
+- Messwert nach dem Einbau mit einem Thermometer vergleichen: Am Tisch stieg er während der Tests von 20,9 auf 22,3 °C, Ursache ungeklärt (evtl. Eigenerwärmung).
+- Der Auto-Modus des Displays (`ATCExpect1`) wird nicht ausgewertet.
+- Schaltet ein Thermostat-Befehl das Relais, ist der Name in der Konsolenantwort manchmal verstümmelt. Der Befehl selbst wirkt. Vermutung: verschachteltes `tasmota.cmd()`.
 - Widget-Platzhalter "Index 1" bis "Index 8" werden noch angezeigt.

@@ -316,17 +316,12 @@ class NSPanel : Driver
           mode = "NSPanel"
           var lst = self.split_55(msg)
           for i:0..size(lst)-1
-            msg = lst[i]
+            msg = lst[size(lst)-1-i]   # split_55 returns the newest message first
               if self.atc['mirror'] == true
                 if msg[2] == 0x84 self.ser.write(msg)   # resend messages with type 0x84 for thermostat page
                 end
               end
-            var j = size(msg) - 1
-            while msg[j] != 0x7D
-              msg = msg[0..-1]
-              j -= 1
-            end        
-            msg = msg[5..j]
+            msg = msg[5..4 + msg.get(3, 2)]   # payload length is in bytes 3-4
               if size(msg) > 2
                 if msg == bytes('7B226572726F72223A307D') # don't publish {"error":0}
                 else 
@@ -450,7 +445,6 @@ class Thermostat : Driver
   var last_switch_time  # timestamp of last relay switch
   var enabled           # thermostat enabled/disabled
   var send_callback     # callback function for sending to display
-  var last_message_time # TS des letzten Sendens
   var sensor_age        # seconds since last valid temperature
   var sensor_timeout    # heating is forced off above this age (s)
   
@@ -464,7 +458,6 @@ class Thermostat : Driver
     self.last_switch_time = 0
     self.enabled = persist.t_enabled
     self.send_callback = nil  # will be set later
-    self.last_message_time = 0
     self.sensor_age = 0
     self.sensor_timeout = 900
     
@@ -486,31 +479,11 @@ class Thermostat : Driver
       return
     end
 
-    # negative after int32 overflow, i.e. more than 24 days ago
-    var since = tasmota.millis() - self.last_message_time
-    if since >= 0 && since < 1000
-     log("Thermostat: Ignoring echo message", 4)
-     return
-    end
-    
-    # # Ignoriere während User am Slider zieht (ATCMode = 0)
-    # if payload.has("ATCMode") && payload["ATCMode"] == 1
-    #   # Nur verarbeiten wenn ATCExpect sich geändert hat UND 
-    #   # genug Zeit vergangen ist seit letzter Nachricht
-    #   var now = tasmota.millis()
-    #   if (now - self.last_message_time) < 500
-    #     log("Thermostat: User still adjusting, ignoring", 4)
-    #     self.last_message_time = now
-    #     return
-    #   end
-    #   self.last_message_time = now
-    # end
-
-
     # Check for ATC (thermostat) messages
     if payload.has("ATCExpect0")
       var target = real(payload["ATCExpect0"])
-      if target != self.setpoint
+      # Display only knows whole degrees and echoes its state on ATCEnable
+      if int(target) != int(self.setpoint)
         log("Thermostat: Display setpoint changed to " + str(target) + "°C", 3)
         self.set_setpoint(target)
       end
@@ -533,20 +506,13 @@ class Thermostat : Driver
     end
     
     import string
-    # Send ATC parameters to display
-    var atc_mode = self.enabled ? 1 : 0
-    #var atc_mode = 1
-    var payload = string.format(
-      '{"ATCMode":%d,"ATCExpect0":%.1f,"ATCEnable":%d}',
-      atc_mode,
-      self.setpoint,
-      self.enabled ? 1 : 0
-    )
+    # Display ignores the setpoint if ATCEnable is in the same message
+    var payload = string.format('{"ATCMode":0,"ATCExpect0":%d}', int(self.setpoint))
     log("Thermostat: Sending to display: " + payload, 3)
     self.send_callback(payload)
-    self.last_message_time = tasmota.millis()
+    self.send_callback(string.format('{"ATCEnable":%d}', self.enabled ? 1 : 0))
   end
-  
+
   # Update current temperature from sensor
   def update_temperature(temp)
     # implausible value, e.g. broken or shorted NTC
@@ -581,7 +547,6 @@ class Thermostat : Driver
     persist.t_setpoint = temp
     persist.save()
     log("Thermostat: Setpoint changed to " + str(self.setpoint) + "°C", 3)
-    self.send_to_display()
     self.control()
   end
   
@@ -601,8 +566,6 @@ class Thermostat : Driver
       log("Thermostat: Enabled", 3)
       self.control()
     end
-    
-    self.send_to_display()
   end
   
   # Switch heating relay
@@ -775,6 +738,7 @@ tasmota.add_cmd('NSPWInterval', setWInterval)
 def set_thermostat_setpoint(cmd, idx, payload)
   var temp = real(payload)
   thermostat.set_setpoint(temp)
+  thermostat.send_to_display()
   tasmota.resp_cmnd_str(thermostat.get_status())
 end
 
@@ -784,6 +748,7 @@ tasmota.add_cmd('ThermostatSetpoint', set_thermostat_setpoint)
 def set_thermostat_enable(cmd, idx, payload)
   var state = payload == "1" || payload == "ON" || payload == "on"
   thermostat.set_enabled(state)
+  thermostat.send_to_display()
   tasmota.resp_cmnd_str(thermostat.get_status())
 end
 
