@@ -332,7 +332,11 @@ class LocalUI
     end
     # Swipe from the edge of a card without neighbours: back to the main screen
     if size(parts) > 3 && parts[2] == "" && parts[3] == "button"
-      tasmota.publish_result('{"CustomRecv":"event,sleepReached,cardThermo"}', "RESULT")
+      if self.active
+        self.show("screensaver")
+      else
+        tasmota.publish_result('{"CustomRecv":"event,sleepReached,cardThermo"}', "RESULT")
+      end
       return
     end
     # The backend does not answer other events, e.g. swipes

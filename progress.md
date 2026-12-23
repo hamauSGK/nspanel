@@ -49,7 +49,7 @@
 - Die Regelung bleibt im Berry-Skript, damit die Heizung ohne HA weiterläuft. HA bekommt sie per MQTT-Discovery als Climate-Entität mit 0,1er-Schritten.
 - `nspanel_custom.be` spricht nicht mehr selbst mit dem Display, sondern lädt `nspanel_lovelace_ui.be` (unveränderter Treiber von joBr99, GPL-3.0). `autoexec.be` auf dem Panel bleibt unverändert.
 - `UpdateDriverVersion` nicht benutzen: Der Befehl überschreibt `autoexec.be`.
-- Zurück von der Thermostatkarte: Druck auf den linken, rechten oder oberen Rand meldet `event,buttonPress2,,button`, das Skript macht daraus `event,sleepReached,cardThermo`. Wischen in der Mitte meldet die Firmware nicht.
+- Zurück von der Thermostatkarte: Druck auf den linken, rechten oder oberen Rand meldet `event,buttonPress2,,button`, das Skript macht daraus `event,sleepReached,cardThermo`, im Notbetrieb wechselt es selbst zur Uhr. Wischen in der Mitte meldet die Firmware nicht.
 - Die Mindestpause von 3 min gilt auch nach einer Sollwertänderung von Hand (Entscheidung des Nutzers).
 - Der Sollwert wird erst 5 s nach der letzten Änderung gespeichert.
 - Status retained auf `stat/<topic>/THERMOSTAT`.
@@ -58,7 +58,8 @@
 - Vom Nutzer bestätigt: `climate.nspanel` in HA bedienbar, Button1 physisch mit verbundenem MQTT.
 - HA-Entitäten: `switch.pan1` = Relay2 (Heizung), `switch.pan1_pan1_2` = Relay1 (Rollo zentral), `weather.forecast_home_2`.
 - Relay1 ist mit `PulseTime1 15` in Tasmota auf 1,5 s begrenzt und fällt deshalb auch beim Schalten aus HA von selbst ab (am Panel über MQTT getestet).
-- Offen: Notbetrieb von Hand am Display mit wirklich gestoppter App bzw. HA.
+- Notbetrieb von Hand mit gestoppter App: Übernahme nach 2 s, Sollwert und Aus in Ordnung, Ein im Log nicht beobachtet. Das Aus-Symbol schaltet nicht um, Einschalten geht nur über die Flamme.
+- Offen: Notbetrieb mit gestopptem Mosquitto. Displayfehler `1A` (ungültige Variable) trat zweimal nach `entityUpd` im Notbetrieb auf, Ursache unbekannt, ohne sichtbare Folge.
 - Notbetrieb ohne HA (Klasse `LocalUI`), am Panel mit abgeklemmtem `CustomSend` getestet:
   - Displayereignisse sind per `tasmota.add_rule("CustomRecv", ...)` lesbar (am Panel bestätigt). Der eigene `CustomSend`-Befehl ersetzt den des joBr99-Treibers.
   - `nextion` und `thermostat` müssen oben im Skript deklariert sein, sonst lädt es nicht (`undeclared`). Beim Simulieren nicht vorab deklarieren, sonst fällt das nicht auf.
