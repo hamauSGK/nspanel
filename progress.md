@@ -4,7 +4,7 @@
 - Sonoff NSPanel (Tasmota) als Raumthermostat
 - Relay2 (rechts): Fußbodenheizung, vom Thermostat gesteuert
 - Relay1 (links): von Button1 (links) getriggert
-- Button2 (rechts): ungenutzt
+- Button2 (rechts): ungenutzt, reserviert für eine spätere MQTT-Nachricht (nicht anderweitig belegen)
 
 ## Stand
 - Eigene Umsetzung: `nspanel_custom.be` auf Branch `nspanel_sgeyer`. `main` enthält nur das Original von blakadder.
@@ -37,7 +37,34 @@
 - Von Hand bestätigt: 10 Änderungen im Abstand von rund 0,6 s, alle übernommen, Endwert 21 °C.
 
 ## Offen
-- Messwert nach dem Einbau mit einem Thermometer vergleichen: Am Tisch stieg er während der Tests von 20,9 auf 22,3 °C, Ursache ungeklärt (evtl. Eigenerwärmung).
+- Messwert nach dem Einbau mit einem Thermometer vergleichen: Der Anstieg von 20,9 auf 22,3 °C am Tisch kam laut Nutzer vor allem von der Hand am Panel. Unkritisch, später ggf. Offsetkorrektur.
 - Der Auto-Modus des Displays (`ATCExpect1`) wird nicht ausgewertet.
 - Schaltet ein Thermostat-Befehl das Relais, ist der Name in der Konsolenantwort manchmal verstümmelt. Der Befehl selbst wirkt. Vermutung: verschachteltes `tasmota.cmd()`.
 - Kontakte und Klemmenlage (links/rechts) der Relais mit Durchgangsprüfer am Leistungsteil prüfen.
+
+## Neue Oberfläche (Entscheidung 2026-12-23)
+- Display-Firmware: nspanel-lovelace-ui (joBr99) mit Home Assistant (HA) als Backend, als App in HA installiert. Verworfen: eigene HMI.
+- Hauptbildschirm: Uhrzeit, Datum, Wetter mit 4 Tagen Vorhersage, dazu Raumtemperatur und Status beider Relais.
+- Raumtemperatur über `timeAdditionalTemplate` (eigene Zeile zwischen Uhr und Datum), Relais über `statusIcon1`/`statusIcon2`.
+- Die Regelung bleibt im Berry-Skript, damit die Heizung ohne HA weiterläuft. HA bekommt sie per MQTT-Discovery als Climate-Entität mit 0,1er-Schritten.
+- `nspanel_custom.be` spricht nicht mehr selbst mit dem Display, sondern lädt `nspanel_lovelace_ui.be` (unveränderter Treiber von joBr99, GPL-3.0). `autoexec.be` auf dem Panel bleibt unverändert.
+- `UpdateDriverVersion` nicht benutzen: Der Befehl überschreibt `autoexec.be`.
+- Zurück von der Thermostatkarte: Druck auf den linken, rechten oder oberen Rand meldet `event,buttonPress2,,button`, das Skript macht daraus `event,sleepReached,cardThermo`. Wischen in der Mitte meldet die Firmware nicht.
+- Die Mindestpause von 3 min gilt auch nach einer Sollwertänderung von Hand (Entscheidung des Nutzers).
+- Der Sollwert wird erst 5 s nach der letzten Änderung gespeichert.
+- Status retained auf `stat/<topic>/THERMOSTAT`.
+- Stand: Display am 2026-12-23 geflasht (`lui-release.tft`, Protokollversion 55), Skript mit Notbetrieb läuft auf dem Panel. Bestanden: 0,1er-Sollwerte und Ein/Aus über MQTT, Hysterese, Mindestpause, Button1-Impuls (Temperatur und Taste per `Br` simuliert).
+- Flash-Falle: Der Treiber blieb 548 Byte vor dem Ende stehen, weil der Server die Verbindung vor dem Auslesen des Puffers schloss. Abhilfe ohne Neustart: `Br nextion.flash_buff = nextion.tcp.readbytes(548)`, dann `Br nextion.write_block()`.
+- Vom Nutzer bestätigt: `climate.nspanel` in HA bedienbar, Button1 physisch mit verbundenem MQTT.
+- HA-Entitäten: `switch.pan1` = Relay2 (Heizung), `switch.pan1_pan1_2` = Relay1 (Rollo zentral), `weather.forecast_home_2`.
+- Relay1 ist mit `PulseTime1 15` in Tasmota auf 1,5 s begrenzt und fällt deshalb auch beim Schalten aus HA von selbst ab (am Panel über MQTT getestet).
+- Offen: Notbetrieb von Hand am Display mit wirklich gestoppter App bzw. HA.
+- Notbetrieb ohne HA (Klasse `LocalUI`), am Panel mit abgeklemmtem `CustomSend` getestet:
+  - Displayereignisse sind per `tasmota.add_rule("CustomRecv", ...)` lesbar (am Panel bestätigt). Der eigene `CustomSend`-Befehl ersetzt den des joBr99-Treibers.
+  - `nextion` und `thermostat` müssen oben im Skript deklariert sein, sonst lädt es nicht (`undeclared`). Beim Simulieren nicht vorab deklarieren, sonst fällt das nicht auf.
+  - Antwortet das Backend nicht innerhalb von 2 s auf ein Ereignis, sendet das Skript `pageType~cardThermo` und `entityUpd~...` selbst.
+  - Auch ohne Berührung übernimmt es nach 2,5 min ohne Backend-Nachricht (geprüft jede Minute). Wischgesten lösen nichts aus, weil das Backend sie nicht beantwortet.
+  - Kommt wieder ein Backend-Befehl, meldet das Skript `event,startup,55,eu`, damit das Backend das Display neu aufbaut.
+- MQTT am Panel: verbunden mit Mosquitto auf 192.168.178.89, Topic `nspanel`. Neue Mosquitto-Logins gelten erst nach dessen Neustart.
+- Für die Original-Firmware des Displays ist kein funktionierender Download bekannt, das Flashen gilt als endgültig.
+- Der Abschnitt "Display-Protokoll" betrifft nur die Original-Firmware (Skript bis Commit 2311ff0).
