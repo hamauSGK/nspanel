@@ -33,7 +33,8 @@ Updated on TelePeriod (each 1 minute)
 #### Settings
 - **Set-Temperature**: set via display oder tasmota command (default: 22°C)
 - **Hysteresis**: 0,5°C
-- **frost protection**: min. 10°C
+- **frost protection**: min. 10°C, also active while the thermostat is disabled
+- **sensor failure**: heating is switched OFF after 15 min without a valid temperature (no frost protection in this state)
 - **min. time between relay switches**: 3 min
 
 #### Commands (console)

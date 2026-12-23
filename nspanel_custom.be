@@ -355,7 +355,6 @@ end
 #########################################
 
 class ButtonHandler : Driver
-  var button_timers     # map for multiple button timers
   var button_states     # map for button states
   var last_press_time   # map for debouncing
   var timeout_ms        # configurable timeout in milliseconds
@@ -366,7 +365,6 @@ class ButtonHandler : Driver
     if !debounce debounce = 200 end # default 200ms debounce
     self.timeout_ms = timeout
     self.debounce_ms = debounce
-    self.button_timers = {}
     self.button_states = {}
     self.last_press_time = {}
     
@@ -409,8 +407,7 @@ class ButtonHandler : Driver
         
         # Set timer to turn off - capture button_num in closure
         var btn = button_num
-        self.button_timers[button_num] = tasmota.set_timer(self.timeout_ms, 
-          /-> self.auto_off_relay(btn))
+        tasmota.set_timer(self.timeout_ms, /-> self.auto_off_relay(btn), "btn" + str(btn))
       else
         # Second press before timer - turn off immediately
         log("ButtonHandler: Second press detected - turning OFF immediately", 3)
@@ -425,17 +422,13 @@ class ButtonHandler : Driver
       var relay_cmd = "Power" + str(button_num)
       tasmota.cmd(relay_cmd + " OFF")
       self.button_states[button_num] = false
-      self.button_timers[button_num] = nil
       log("ButtonHandler: Timer expired - Relay" + str(button_num) + " OFF", 3)
     end
   end
   
   # Cancel timer and turn off immediately
   def cancel_and_off(button_num)
-    if self.button_timers.has(button_num) && self.button_timers[button_num] != nil
-      tasmota.remove_timer(self.button_timers[button_num])
-      self.button_timers[button_num] = nil
-    end
+    tasmota.remove_timer("btn" + str(button_num))
     var relay_cmd = "Power" + str(button_num)
     tasmota.cmd(relay_cmd + " OFF")
     self.button_states[button_num] = false
@@ -458,6 +451,8 @@ class Thermostat : Driver
   var enabled           # thermostat enabled/disabled
   var send_callback     # callback function for sending to display
   var last_message_time # TS des letzten Sendens
+  var sensor_age        # seconds since last valid temperature
+  var sensor_timeout    # heating is forced off above this age (s)
   
   def init()
     self.setpoint = persist.t_setpoint
@@ -470,6 +465,8 @@ class Thermostat : Driver
     self.enabled = persist.t_enabled
     self.send_callback = nil  # will be set later
     self.last_message_time = 0
+    self.sensor_age = 0
+    self.sensor_timeout = 900
     
     tasmota.add_driver(self)
     log("Thermostat: Initialized - Setpoint=" + str(self.setpoint) + "°C, Hysteresis=" + str(self.hysteresis) + "°C", 3)
@@ -489,7 +486,9 @@ class Thermostat : Driver
       return
     end
 
-    if(tasmota.millis() - self.last_message_time) < 1000
+    # negative after int32 overflow, i.e. more than 24 days ago
+    var since = tasmota.millis() - self.last_message_time
+    if since >= 0 && since < 1000
      log("Thermostat: Ignoring echo message", 4)
      return
     end
@@ -550,11 +549,26 @@ class Thermostat : Driver
   
   # Update current temperature from sensor
   def update_temperature(temp)
+    # implausible value, e.g. broken or shorted NTC
+    if !(temp > -10 && temp < 50)
+      log("Thermostat: Ignoring implausible temperature " + str(temp), 2)
+      return
+    end
+    self.sensor_age = 0
     self.current_temp = temp
     log("Thermostat: Temperature updated to " + str(temp) + "°C", 4)
     self.control()
   end
   
+  # Turn heating off when the sensor stops delivering values
+  def every_second()
+    self.sensor_age += 1
+    if self.sensor_age == self.sensor_timeout + 1
+      log("Thermostat: No valid temperature for " + str(self.sensor_timeout) + "s", 2)
+      self.control()
+    end
+  end
+
   # Set new setpoint temperature
   def set_setpoint(temp)
     # Enforce frost protection minimum
@@ -574,14 +588,13 @@ class Thermostat : Driver
   # Enable/disable thermostat
   def set_enabled(state)
     self.enabled = state
-    #persist.t_enabled = state
-    #persist.save()
+    persist.t_enabled = state
+    persist.save()
     
     if !state
       # Turn off heating when disabled
-      if self.heating
-        tasmota.cmd("Power2 OFF")
-        self.heating = false
+      if tasmota.get_power()[1]
+        self.switch_relay(false)
       end
       log("Thermostat: Disabled", 3)
     else
@@ -592,59 +605,44 @@ class Thermostat : Driver
     self.send_to_display()
   end
   
+  # Switch heating relay
+  def switch_relay(state)
+    tasmota.cmd(state ? "Power2 ON" : "Power2 OFF")
+    self.heating = state
+    self.last_switch_time = tasmota.millis()
+    log("Thermostat: Heating " + (state ? "ON" : "OFF") + " - Temp " + str(self.current_temp) + "°C", 3)
+  end
+
   # Main thermostat control logic
   def control()
-    if !self.enabled
+    # Relay may have been restored at boot or switched externally
+    self.heating = tasmota.get_power()[1]
+
+    if self.sensor_age > self.sensor_timeout
+      if self.heating
+        self.switch_relay(false)
+      end
       return
     end
-    
-    var now = tasmota.millis()
-    var time_since_switch = now - self.last_switch_time
-    
-    # Apply frost protection
-    var target = self.setpoint
-    if target < self.frost_protection
-      target = self.frost_protection
-    end
-    
-    # Calculate heating thresholds
-    var heat_on_temp = target - self.hysteresis
-    var heat_off_temp = target + self.hysteresis
-    
+
+    # Frost protection stays active while disabled
+    var target = self.enabled ? self.setpoint : self.frost_protection
+
     log("Thermostat: Current=" + str(self.current_temp) + "°C, Target=" + str(target) + "°C, Heating=" + str(self.heating), 4)
-    
-    # Heating logic with hysteresis
-    if !self.heating
-      # Turn heating ON if below lower threshold
-      if self.current_temp < heat_on_temp
-        # Check minimum cycle time
-        if time_since_switch >= self.min_cycle_time || self.last_switch_time == 0
-          tasmota.cmd("Power2 ON")
-          self.heating = true
-          self.last_switch_time = now
-          log("Thermostat: Heating ON - Temp " + str(self.current_temp) + "°C < " + str(heat_on_temp) + "°C", 3)
-        else
-          var wait_time = (self.min_cycle_time - time_since_switch) / 1000
-          log("Thermostat: Waiting " + str(wait_time) + "s before next switch", 4)
-        end
-      end
-    else
-      # Turn heating OFF if above upper threshold
-      if self.current_temp > heat_off_temp
-        # Check minimum cycle time
-        if time_since_switch >= self.min_cycle_time
-          tasmota.cmd("Power2 OFF")
-          self.heating = false
-          self.last_switch_time = now
-          log("Thermostat: Heating OFF - Temp " + str(self.current_temp) + "°C > " + str(heat_off_temp) + "°C", 3)
-        else
-          var wait_time = (self.min_cycle_time - time_since_switch) / 1000
-          log("Thermostat: Waiting " + str(wait_time) + "s before next switch", 4)
-        end
-      end
+
+    # negative after int32 overflow, i.e. more than 24 days ago
+    var since = tasmota.millis() - self.last_switch_time
+    if self.last_switch_time != 0 && since >= 0 && since < self.min_cycle_time
+      return
+    end
+
+    if !self.heating && self.current_temp < target - self.hysteresis
+      self.switch_relay(true)
+    elif self.heating && self.current_temp > target + self.hysteresis
+      self.switch_relay(false)
     end
   end
-  
+
   # Get current status as JSON
   def get_status()
     import string
@@ -857,4 +855,4 @@ tasmota.add_rule("mqtt#disconnected", set_disconnect) # set rule to change wifi 
 tasmota.add_rule("system#boot", /-> nsp.screeninit()) 
 tasmota.add_rule("time#initialized", sync_weather)
 
-tasmota.cmd("TelePeriod")
+tasmota.cmd("TelePeriod 60") # thermostat update interval in seconds
