@@ -59,7 +59,8 @@
 - HA-Entitäten: `switch.pan1` = Relay2 (Heizung), `switch.pan1_pan1_2` = Relay1 (Rollo zentral), `weather.forecast_home_2`.
 - Relay1 ist mit `PulseTime1 15` in Tasmota auf 1,5 s begrenzt und fällt deshalb auch beim Schalten aus HA von selbst ab (am Panel über MQTT getestet).
 - Notbetrieb von Hand mit gestoppter App: Übernahme nach 2 s, Sollwert und Aus in Ordnung. Mit gestopptem Mosquitto ebenso, dort auch Ein über die Flamme.
-- Offen: Wischen vom Rand mit dem Finger. Displayfehler `1A` (ungültige Variable) trat zweimal nach `entityUpd` im Notbetrieb auf, Ursache unbekannt, ohne sichtbare Folge.
+- Vom Nutzer bestätigt: Wischen vom Rand mit dem Finger, Einstellfelder in HA, Farben und Helligkeit.
+- Offen: Displayfehler `1A` (ungültige Variable) trat zweimal nach `entityUpd` im Notbetrieb auf, Ursache unbekannt, ohne sichtbare Folge.
 - Alle Nachrichten an das Display laufen durch `LocalUI.send()`. Dort ersetzt das Skript die Werte der App (`sleepTimeout`, `sleepBrightness`, `screenBrightness` in der App sind wirkungslos): Rückkehr zur Uhr nach 5 s, Dimmen 10 s nach der letzten Eingabe, Helligkeit 5 % / 80 % (Standardwerte, am Panel gemessen: 5,2 s und 10,3 s).
   - Die Firmware dimmt die Uhr beim Anzeigen sofort. Deshalb gilt bis zum Dimmen `dimmode~79~80`. Beide Werte gleich geht nicht, dann kehrt die Karte nicht mehr von selbst zurück.
   - Das Ein/Aus-Symbol ist grün (an) oder rot (aus) und schaltet um. Die Firmware färbt nur aktive Tasten, deshalb wird es immer als aktiv gesendet.
