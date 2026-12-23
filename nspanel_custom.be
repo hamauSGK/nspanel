@@ -28,14 +28,14 @@ persist.save() # save persist file until serial bug fixed
 # leave empty brackets if you don't want a widget there
 # ctype scene doesn't have an uiid
 # index "name   ", "ctype", uiid | name max 8 characters, rest will be truncated)
-  1: ["Index 1", "group", 1],
-  2: ["Index 2", "group", 2],
-  3: ["Index 3", "group", 3],
-  4: ["Index 4", "group", 4],
-  5: ["Index 5", "group", 33],
-  6: ["Index 6", "device", 52],
-  7: ["Index 7", "device", 69],
-  8: ["Index 8", "scene"],
+  1: [],
+  2: [],
+  3: [],
+  4: [],
+  5: [],
+  6: [],
+  7: [],
+  8: [],
 }
 
 class NSPanel : Driver

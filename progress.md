@@ -23,6 +23,8 @@
 - Test-Fallen: Upstream-Berry kennt `map.has()` nicht (Tasmota schon), und Überschreiben von `print` lässt den Interpreter abstürzen.
 - Am Panel getestet (2026-12-23, Tasmota 15.2.0, ohne Netzspannungsteil): dieselben Fälle bestanden, der Neustart-Fehler war mit dem alten Skript reproduzierbar. Temperatur und Button1 dabei über den Konsolenbefehl `Br` simuliert.
 - Button1 physisch gedrückt: Impuls von rund 1,5 s bestätigt.
+- Relais-Pins am Panel gemessen: Relay1 = GPIO22, Relay2 = GPIO19. Button1-Impuls und Thermostat schalten jeweils nur ihren Pin.
+- Widgets sind bewusst leer, das Skript löscht beim Start alle acht Plätze.
 - Upload per HTTP: Nach einem Neustart zuerst `/ufsd` aufrufen, sonst scheitert `/ufsu` mit "Not enough space".
 
 ## Display-Protokoll (am Panel gemessen)
@@ -38,4 +40,4 @@
 - Messwert nach dem Einbau mit einem Thermometer vergleichen: Am Tisch stieg er während der Tests von 20,9 auf 22,3 °C, Ursache ungeklärt (evtl. Eigenerwärmung).
 - Der Auto-Modus des Displays (`ATCExpect1`) wird nicht ausgewertet.
 - Schaltet ein Thermostat-Befehl das Relais, ist der Name in der Konsolenantwort manchmal verstümmelt. Der Befehl selbst wirkt. Vermutung: verschachteltes `tasmota.cmd()`.
-- Widget-Platzhalter "Index 1" bis "Index 8" werden noch angezeigt.
+- Kontakte und Klemmenlage (links/rechts) der Relais mit Durchgangsprüfer am Leistungsteil prüfen.
