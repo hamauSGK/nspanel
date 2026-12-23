@@ -18,6 +18,7 @@ Fork of [blakadder/nspanel](https://github.com/blakadder/nspanel), see [Original
 | `nspanel_lovelace_ui.be` | Display driver by joBr99, unmodified | yes |
 | `nspanel_defaults.json` | Default settings | yes |
 | `progress.md` | Decisions, measurements and pitfalls (German) | no |
+| `tests/` | Tests with a simulated Tasmota, see `progress.md` | no |
 | `nspanel.be` | Original driver by blakadder for the stock display firmware, not used here | no |
 
 ## Hardware Assignment
