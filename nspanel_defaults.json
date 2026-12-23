@@ -1,0 +1,11 @@
+{
+  "return_s": 5,
+  "dim_s": 10,
+  "dim_low": 5,
+  "dim_high": 80,
+  "temp_offset": 0.0,
+  "hysteresis": 0.5,
+  "min_pause": 3,
+  "frost_protection": 10,
+  "sensor_interval": 60
+}

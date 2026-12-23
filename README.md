@@ -32,10 +32,12 @@ Updated on TelePeriod (each 1 minute)
 
 #### Settings
 - **Set-Temperature**: set via display oder tasmota command (default: 22°C)
-- **Hysteresis**: 0,5°C
-- **frost protection**: min. 10°C, also active while the thermostat is disabled
+- **Hysteresis**: default 0,5°C
+- **frost protection**: default min. 10°C, also active while the thermostat is disabled
 - **sensor failure**: heating is switched OFF after 15 min without a valid temperature (no frost protection in this state)
-- **min. time between relay switches**: 3 min
+- **min. time between relay switches**: default 3 min
+
+Display times and brightness, temperature offset, hysteresis, min. time, frost protection and measuring interval are adjustable in Home Assistant (device `nspanel`). The panel stores changed values. Defaults are in `nspanel_defaults.json`, upload it to the panel next to the script.
 
 #### Commands (console)
 
@@ -49,6 +51,11 @@ ThermostatEnable 0    # oder OFF
 
 # Status abfragen
 ThermostatStatus
+
+# Einstellungen anzeigen, ändern, auf nspanel_defaults.json zurücksetzen
+PanelSetting
+PanelSetting dim_low 5
+PanelDefaults
 ```
 **Status-Ausgabe Beispiel:**
 ```json

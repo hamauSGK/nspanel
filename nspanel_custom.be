@@ -1,6 +1,6 @@
 # Sonoff NSPanel room thermostat for Tasmota
 # Display runs nspanel-lovelace-ui, Home Assistant is its backend
-var nextion, thermostat   # used in LocalUI before they are assigned
+var nextion, thermostat, local_ui, settings   # used in classes before they are assigned
 load("nspanel_lovelace_ui.be")
 import persist
 
@@ -8,6 +8,143 @@ import persist
 if !persist.has("t_setpoint") persist.t_setpoint = 22.0 end
 if !persist.has("t_enabled") persist.t_enabled = true end
 persist.save()
+
+#########################################
+# CUSTOM EXTENSION: Settings Class
+#########################################
+
+# Parameters adjustable in Home Assistant. Defaults come from nspanel_defaults.json,
+# changed values are stored on the panel and take precedence.
+class Settings
+  # key: name, min, max, step, unit, value if the file does not provide one
+  static params = {
+    "return_s": ["Rückkehr zur Uhr", 3, 60, 1, "s", 5],
+    "dim_s": ["Dimmen nach", 5, 300, 1, "s", 10],
+    "dim_low": ["Helligkeit gedimmt", 0, 50, 1, "%", 5],
+    "dim_high": ["Helligkeit in Benutzung", 20, 100, 1, "%", 80],
+    "temp_offset": ["Temperaturkorrektur", -5, 5, 0.1, "°C", 0.0],
+    "hysteresis": ["Hysterese", 0.1, 1, 0.1, "°C", 0.5],
+    "min_pause": ["Mindestpause Heizung", 1, 30, 1, "min", 3],
+    "frost_protection": ["Frostschutz", 5, 15, 0.5, "°C", 10.0],
+    "sensor_interval": ["Messintervall Temperatur", 10, 300, 1, "s", 60]
+  }
+
+  var values
+
+  def init()
+    self.load()
+  end
+
+  def load()
+    import json
+    var defaults, stored = persist.find("settings")
+    try
+      var f = open("nspanel_defaults.json")
+      defaults = json.load(f.read())
+      f.close()
+    except .. as e, m
+      log("Settings: Cannot read nspanel_defaults.json: " + str(m), 2)
+    end
+    self.values = {}
+    for key: self.params.keys()
+      var v = self.check(key, isinstance(stored, map) ? stored.find(key) : nil)
+      if v == nil v = self.check(key, isinstance(defaults, map) ? defaults.find(key) : nil) end
+      self.values[key] = v != nil ? v : self.params[key][5]
+    end
+  end
+
+  # Returns the value in the type of the parameter, nil if it is invalid
+  def check(key, v)
+    var p = self.params[key]
+    if (type(v) != "int" && type(v) != "real") || v < p[1] || v > p[2]
+      return nil
+    end
+    return type(p[5]) == "int" ? int(v) : real(v)
+  end
+
+  def get(key)
+    return self.values[key]
+  end
+
+  def set(key, text)
+    import json
+    var v = self.params.contains(key) ? self.check(key, json.load(text)) : nil
+    if v == nil
+      log("Settings: Ignoring " + str(key) + " " + str(text), 2)
+      self.publish_state()
+      return false
+    end
+    var stored = persist.find("settings")
+    if !isinstance(stored, map) stored = {} end
+    stored[key] = v
+    persist.settings = stored
+    thermostat.save_later()
+    self.values[key] = v
+    self.apply()
+    return true
+  end
+
+  # Back to nspanel_defaults.json
+  def reset()
+    persist.settings = {}
+    persist.save()
+    self.load()
+    self.apply()
+  end
+
+  def apply()
+    thermostat.apply_settings()
+    local_ui.send("timeout")
+    local_ui.send("dimmode")
+    tasmota.cmd("TelePeriod " + str(self.values["sensor_interval"]))
+    self.publish_state()
+  end
+
+  def publish_state()
+    import json
+    import mqtt
+    mqtt.publish("stat/" + thermostat.topic + "/SETTINGS", json.dump(self.values), true)
+  end
+
+  # Announce the parameters to Home Assistant (MQTT discovery)
+  def publish_discovery()
+    import json
+    import mqtt
+    var t = thermostat.topic
+    for key: self.params.keys()
+      var p = self.params[key]
+      mqtt.publish("homeassistant/number/" + t + "/" + key + "/config", json.dump({
+        "name": p[0],
+        "unique_id": t + "_" + key,
+        "device": {"identifiers": [t + "_thermostat"]},
+        "availability_topic": "tele/" + t + "/LWT",
+        "payload_available": "Online",
+        "payload_not_available": "Offline",
+        "entity_category": "config",
+        "mode": "box",
+        "min": p[1],
+        "max": p[2],
+        "step": p[3],
+        "unit_of_measurement": p[4],
+        "state_topic": "stat/" + t + "/SETTINGS",
+        "value_template": "{{value_json." + key + "}}",
+        "command_topic": "cmnd/" + t + "/PanelSetting",
+        "command_template": key + " {{value}}"
+      }), true)
+    end
+    mqtt.publish("homeassistant/button/" + t + "/defaults/config", json.dump({
+      "name": "Standardwerte laden",
+      "unique_id": t + "_defaults",
+      "device": {"identifiers": [t + "_thermostat"]},
+      "availability_topic": "tele/" + t + "/LWT",
+      "payload_available": "Online",
+      "payload_not_available": "Offline",
+      "entity_category": "config",
+      "command_topic": "cmnd/" + t + "/PanelDefaults"
+    }), true)
+    self.publish_state()
+  end
+end
 
 #########################################
 # CUSTOM EXTENSION: ButtonHandler Class
@@ -104,6 +241,7 @@ class Thermostat : Driver
   var hysteresis        # hysteresis in °C
   var min_cycle_time    # minimum time between relay switches (ms)
   var frost_protection  # minimum temperature
+  var temp_offset       # correction added to the measured temperature
   var current_temp      # current room temperature
   var heating           # heating state
   var last_switch_time  # timestamp of last relay switch
@@ -114,9 +252,10 @@ class Thermostat : Driver
   
   def init()
     self.setpoint = persist.t_setpoint
-    self.hysteresis = 0.5
-    self.min_cycle_time = 180000  # 3 minutes in ms
-    self.frost_protection = 10.0
+    self.hysteresis = settings.get("hysteresis")
+    self.min_cycle_time = settings.get("min_pause") * 60000
+    self.frost_protection = settings.get("frost_protection")
+    self.temp_offset = settings.get("temp_offset")
     self.current_temp = 20.0
     self.heating = false
     self.last_switch_time = 0
@@ -129,6 +268,23 @@ class Thermostat : Driver
     log("Thermostat: Initialized - Setpoint=" + str(self.setpoint) + "°C, Hysteresis=" + str(self.hysteresis) + "°C", 3)
   end
   
+  # Take over changed settings
+  def apply_settings()
+    self.hysteresis = settings.get("hysteresis")
+    self.min_cycle_time = settings.get("min_pause") * 60000
+    self.current_temp += settings.get("temp_offset") - self.temp_offset
+    self.temp_offset = settings.get("temp_offset")
+    if self.frost_protection != settings.get("frost_protection")
+      self.frost_protection = settings.get("frost_protection")
+      if self.setpoint < self.frost_protection
+        self.set_setpoint(self.frost_protection)
+      end
+      self.publish_discovery()   # contains the minimum setpoint
+    end
+    self.control()
+    self.publish_state()
+  end
+
   # Announce the thermostat to Home Assistant (MQTT discovery)
   def publish_discovery()
     import json
@@ -296,17 +452,60 @@ class LocalUI
   static icon_off = "\xEE\x90\xA4"
   static icon_heat = "\xEE\x88\xB7"
   static icon_celsius = "\xEE\x94\x83"
+  static color_on = "19818"    # green
+  static color_off = "61958"   # red
 
   var active        # true while the display is served locally
   var page          # page shown by LocalUI
   var last_rx       # timestamp of the last backend message
   var timeout_ms    # backend has to answer within this time
+  var dim_in        # seconds from showing the clock until dimming
 
   def init(timeout)
     self.active = false
     self.page = "screensaver"
     self.last_rx = tasmota.millis()
     self.timeout_ms = timeout
+    self.dim_in = settings.get("dim_s")
+  end
+
+  # Every message to the display passes here, own settings replace those of the backend
+  def send(payload)
+    import string
+    var f = string.split(payload, "~")
+    if f[0] == "timeout"
+      payload = "timeout~" + str(settings.get("return_s"))
+    elif f[0] == "dimmode"
+      payload = self.dimmode(settings.get("dim_low"))
+    elif f[0] == "pageType"
+      if f[1] != "screensaver"
+        tasmota.remove_timer("luidim")
+      elif self.page != "screensaver"
+        self.stay_bright(self.dim_in)
+      end
+      self.page = f[1]
+    elif f[0] == "entityUpd" && size(f) > 44 && f[32] == "off" && f[44] == "heat"
+      # Power symbol of cardThermo: always colored, a press toggles
+      var on = f[31] == "0"
+      f[30] = on ? self.color_on : self.color_off
+      f[31] = "1"
+      f[32] = on ? "off" : "heat"
+      payload = f.concat("~")
+    end
+    nextion.send(payload)
+  end
+
+  def dimmode(low)
+    var high = settings.get("dim_high")
+    return "dimmode~" + str(low < high ? low : high - 1) + "~" + str(high) + "~6371~~0"
+  end
+
+  # The display firmware dims the clock at once. It returns from a card only
+  # if both brightness values differ.
+  def stay_bright(seconds)
+    nextion.send(self.dimmode(100))
+    tasmota.remove_timer("luidim")
+    tasmota.set_timer(seconds * 1000, /-> nextion.send(self.dimmode(settings.get("dim_low"))), "luidim")
   end
 
   # Every message from the backend to the display passes here
@@ -320,7 +519,7 @@ class LocalUI
       tasmota.publish_result('{"CustomRecv":"event,startup,55,eu"}', "RESULT")
       return
     end
-    nextion.send(payload)
+    self.send(payload)
   end
 
   # Every event from the display passes here
@@ -329,6 +528,14 @@ class LocalUI
     var parts = string.split(event, ",")
     if size(parts) < 2 || parts[0] != "event"
       return
+    end
+    self.dim_in = settings.get("dim_s")
+    if parts[1] == "sleepReached"
+      self.dim_in -= settings.get("return_s")
+      if self.dim_in < 0 self.dim_in = 0 end
+    end
+    if parts[1] == "buttonPress2" && self.page == "screensaver"
+      self.stay_bright(settings.get("dim_s"))
     end
     # Swipe from the edge of a card without neighbours: back to the main screen
     if size(parts) > 3 && parts[2] == "" && parts[3] == "button"
@@ -368,23 +575,24 @@ class LocalUI
     self.handle(parts)
   end
 
-  # Apply a thermostat change, no-op if Home Assistant already did
+  # Apply a thermostat change, no-op if Home Assistant already did.
+  # The display message may arrive truncated.
   def apply(parts)
     if parts[3] == "tempUpd"
       var target = real(parts[4]) / 10
       var diff = target - thermostat.setpoint
-      if diff > 0.05 || diff < -0.05
+      if target >= thermostat.frost_protection && target <= 30 && (diff > 0.05 || diff < -0.05)
         thermostat.set_setpoint(target)
       end
-    elif (parts[4] == "heat") != thermostat.enabled
+    elif (parts[4] == "heat" || parts[4] == "off") && (parts[4] == "heat") != thermostat.enabled
       thermostat.set_enabled(parts[4] == "heat")
     end
   end
 
   def handle(parts)
     if parts[1] == "startup"
-      nextion.send("timeout~20")
-      nextion.send("dimmode~20~80~6371~~0")
+      self.send("timeout")
+      self.send("dimmode")
       self.show("screensaver")
     elif parts[1] == "sleepReached"
       self.show("screensaver")
@@ -397,8 +605,7 @@ class LocalUI
   end
 
   def show(page)
-    self.page = page
-    nextion.send("pageType~" + page)
+    self.send("pageType~" + page)
     self.refresh()
   end
 
@@ -429,7 +636,7 @@ class LocalUI
     card += string.format("~~~~~~~~~%s~35921~%d~off", self.icon_off, on ? 0 : 1)
     card += string.format("~~~~~~~~~%s~64512~%d~heat~~~~~~~~", self.icon_heat, on ? 1 : 0)
     card += "~Aktuell~Zustand~~" + self.icon_celsius + "~~1"
-    nextion.send(card)
+    self.send(card)
   end
 
   # Keep the clock running, also when nobody touches the display
@@ -448,6 +655,8 @@ end
 #########################################
 # Initialize Drivers
 #########################################
+
+settings = Settings()
 
 # Initialize ButtonHandler with 1500ms timeout 200ms debounce for Button1
 btn_handler = ButtonHandler(1500, 200)
@@ -473,7 +682,10 @@ tasmota.remove_cmd('CustomSend')
 tasmota.add_cmd('CustomSend', custom_send)
 
 # Keep Home Assistant in sync
-tasmota.add_rule("mqtt#connected", /-> thermostat.publish_discovery())
+tasmota.add_rule("mqtt#connected", def ()
+  thermostat.publish_discovery()
+  settings.publish_discovery()
+end)
 tasmota.add_rule("Power2#State", /-> thermostat.publish_state())
 
 #########################################
@@ -505,6 +717,25 @@ end
 
 tasmota.add_cmd('ThermostatStatus', get_thermostat_status)
 
+# Change a setting: PanelSetting <key> <value>, without parameters only show them
+def panel_setting(cmd, idx, payload)
+  import json
+  import string
+  var parts = string.split(payload, " ")
+  if size(parts) == 2
+    settings.set(parts[0], parts[1])
+  end
+  tasmota.resp_cmnd(json.dump({"PanelSetting": settings.values}))
+end
+
+tasmota.add_cmd('PanelSetting', panel_setting)
+
+# Discard all changes and use nspanel_defaults.json
+tasmota.add_cmd('PanelDefaults', def (cmd, idx, payload)
+  settings.reset()
+  tasmota.resp_cmnd_done()
+end)
+
 #########################################
 # Temperature handling
 #########################################
@@ -513,7 +744,7 @@ tasmota.add_cmd('ThermostatStatus', get_thermostat_status)
 def set_temp(value)
   import math
   # Round to 1 decimal place
-  thermostat.update_temperature(math.round(real(value) * 10) / 10.0)
+  thermostat.update_temperature(math.round((real(value) + thermostat.temp_offset) * 10) / 10.0)
 end
 
 tasmota.add_rule("Tele#ANALOG#Temperature1", set_temp) # rule to run set_temp on teleperiod
@@ -526,4 +757,4 @@ tasmota.cmd("SetOption73 1") # 1: detach buttons from relays
 tasmota.cmd("ButtonDebounce 100") # Buttons Debounce 100ms
 tasmota.cmd("PulseTime1 15") # Relay1 always switches off after 1.5s, also when switched by Home Assistant
 #tasmota.cmd("ButtonTopic 0") # Buttons trigger local rules 
-tasmota.cmd("TelePeriod 60") # thermostat update interval in seconds
+tasmota.cmd("TelePeriod " + str(settings.get("sensor_interval"))) # thermostat update interval in seconds
