@@ -2,12 +2,17 @@
 
 Entscheidungen, Messungen und Fallstricke für die weitere Arbeit. Aufbau, Installation und Bedienung stehen in `README.md`.
 
-## Stand (2026-12-23)
+## Stand (2026-12-24)
 - Branch `nspanel_sgeyer`, `main` enthält nur das Original von blakadder.
 - Skript, Treiber und `nspanel_defaults.json` laufen auf dem Panel (Tasmota 15.2.0), Display geflasht mit `lui-release.tft` (Protokollversion 55).
-- Das Panel liegt ohne Netzspannungsteil am Tisch und ist noch nicht eingebaut.
-- Vom Nutzer bestätigt: `climate.nspanel` und Einstellfelder in HA, Button1, Wischen vom Rand, Farben und Helligkeit.
+- Das Panel heißt seit 2026-12-24 `Pan1` (vorher `nspanel`). Es liegt ohne Netzspannungsteil am Tisch und ist noch nicht eingebaut.
+- Vom Nutzer bestätigt: Thermostat und Einstellfelder in HA, Button1, Wischen vom Rand, Farben und Helligkeit.
 - Notbetrieb von Hand am Display mit gestoppter App und mit gestopptem Mosquitto getestet, im Log mitgelesen.
+- Nach der Umbenennung geprüft: Die App bedient das Display, die Statussymbole sind richtig zugeordnet, Sollwerte aus HA kommen auf der Thermostatkarte an.
+
+## Nächste Schritte
+1. Pan1 zusammenbauen, Leistungsteil prüfen, dann Feldtest im Wohnzimmer.
+2. Pan2 (zweites NSPanel am Sofa, noch Original-Firmware) auf Tasmota umstellen. Anforderung: Der linke Taster gibt an Pan2.1 einen Impuls von 1,5 s, die Steuerung schaltet damit alle Lichter in Wohn-Essbereich und Küche aus. Pan2.2 ist nicht verdrahtet. `nspanel_custom.be` passt dort nicht unverändert, es würde ein Thermostat anlegen und Relay2 regeln. Offen ist, was das Display zeigen soll.
 
 ## Offen
 - Button2 ist für eine spätere MQTT-Nachricht reserviert, nicht anderweitig belegen.
@@ -29,7 +34,9 @@ Entscheidungen, Messungen und Fallstricke für die weitere Arbeit. Aufbau, Insta
 ### Relais und Taster
 - Button1 löst einen Impuls von 1,5 s auf Relay1 aus, kein Umschalten. `PulseTime1 15` begrenzt auch das Schalten aus HA.
 - Gemessen: Relay1 = GPIO22, Relay2 = GPIO19.
-- HA-Entitäten: `switch.pan1` = Relay2 (Heizung), `switch.pan1_pan1_2` = Relay1 (Rollo zentral), `weather.forecast_home_2`.
+- Namen nach der Haustechnik des Nutzers: Pan1.1 = Relay1 (Rollo zentral), Pan1.2 = Relay2 (Heizung). In Tasmota: Topic und DeviceName `Pan1`, FriendlyName1/2 `Pan1.1`/`Pan1.2`.
+- HA-Entitäten: `switch.pan1_1`, `switch.pan1_2`, `climate.pan1`. HA behält beim Umbenennen in Tasmota die alten Entity-IDs der Schalter, sie müssen in HA geändert werden: `switch.pan1_pan1_2` wird `switch.pan1_1`, `switch.pan1` wird `switch.pan1_2`. Wetter: `weather.forecast_home_2`.
+- Nach einer Änderung des Topics bleiben die gespeicherten MQTT-Einträge unter dem alten Namen stehen (Discovery, `SETTINGS`, `THERMOSTAT`, `LWT`) und müssen geleert werden. Topics und Entity-IDs in der `panels.yaml` der App und in Dashboards von Hand anpassen: Eine Dashboard-Karte mit der alten Entität sah aus, als käme der Sollwert nicht am Display an.
 
 ### Display
 - Firmware nspanel-lovelace-ui (joBr99) mit HA als Backend. Verworfen: eigene HMI. Eine Einstellseite am Display ist wegen des Aufwands zurückgestellt.
