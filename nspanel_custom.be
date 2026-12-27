@@ -150,85 +150,29 @@ end
 # CUSTOM EXTENSION: ButtonHandler Class
 #########################################
 
-class ButtonHandler : Driver
-  var button_states     # map for button states
-  var last_press_time   # map for debouncing
-  var timeout_ms        # configurable timeout in milliseconds
-  var debounce_ms       # debounce time in milliseconds
-  
-  def init(timeout, debounce)
-    if !timeout timeout = 1500 end  # default 1.5 seconds
-    if !debounce debounce = 200 end # default 200ms debounce
-    self.timeout_ms = timeout
-    self.debounce_ms = debounce
-    self.button_states = {}
-    self.last_press_time = {}
-    
-    # Initialize all button states to false
-    self.button_states[1] = false
-    self.button_states[2] = false
-    self.last_press_time[1] = 0
-    self.last_press_time[2] = 0
-    
-    tasmota.add_driver(self)
-    log("ButtonHandler: Initialized with " + str(timeout) + "ms timeout and " + str(debounce) + "ms debounce", 3)
+# The Siemens Logo evaluates the pulse length on Relay1, its limit is 1.0s
+class ButtonHandler
+  static pulses = {10: 1500, 11: 500}   # button event (single, double click): pulse in ms
+  static pause_ms = 700                 # the Logo merges pulses that follow within 0.5s
+
+  var busy              # true during a pulse and the pause after it
+
+  def init()
+    self.busy = false
   end
-  
-    # Handle button press for any button
-  def handle_button(button_num, value)
-    # Get current time in milliseconds
-    var now = tasmota.millis()
-    var last_time = self.last_press_time[button_num]
-    
-    # # Debouncing: Ignore if pressed within debounce period
-    # if (now - last_time) < self.debounce_ms
-    #   log("ButtonHandler: Button" + str(button_num) + " debounced (ignored)", 4)
-    #   return
-    # end
-    
-    self.last_press_time[button_num] = now
-    
-    var is_active = self.button_states.has(button_num) && self.button_states[button_num]
-    log("ButtonHandler: Button" + str(button_num) + " event=" + str(value) + " current_state=" + str(is_active), 3)
-    
-    # Only react to button press (not release)
-    if value == 10 || value == 2
-      var relay_cmd = "Power" + str(button_num)
-      
-      if !is_active
-        # First press - toggle relay ON
-        log("ButtonHandler: First press detected - turning ON", 3)
-        tasmota.cmd(relay_cmd + " ON")
-        self.button_states[button_num] = true
-        
-        # Set timer to turn off - capture button_num in closure
-        var btn = button_num
-        tasmota.set_timer(self.timeout_ms, /-> self.auto_off_relay(btn), "btn" + str(btn))
-      else
-        # Second press before timer - turn off immediately
-        log("ButtonHandler: Second press detected - turning OFF immediately", 3)
-        self.cancel_and_off(button_num)
-      end
+
+  def on_click(value)
+    var pulse = self.pulses.find(value)
+    if pulse == nil return end
+    if self.busy || tasmota.get_power()[0]
+      log("ButtonHandler: Pulse still active, ignoring click", 3)
+      return
     end
-  end
-  
-  # Auto-off after timeout
-  def auto_off_relay(button_num)
-    if self.button_states.has(button_num) && self.button_states[button_num]
-      var relay_cmd = "Power" + str(button_num)
-      tasmota.cmd(relay_cmd + " OFF")
-      self.button_states[button_num] = false
-      log("ButtonHandler: Timer expired - Relay" + str(button_num) + " OFF", 3)
-    end
-  end
-  
-  # Cancel timer and turn off immediately
-  def cancel_and_off(button_num)
-    tasmota.remove_timer("btn" + str(button_num))
-    var relay_cmd = "Power" + str(button_num)
-    tasmota.cmd(relay_cmd + " OFF")
-    self.button_states[button_num] = false
-    log("ButtonHandler: Button" + str(button_num) + " pressed again - Relay" + str(button_num) + " OFF", 3)
+    self.busy = true
+    log("ButtonHandler: Pulse of " + str(pulse) + "ms", 3)
+    tasmota.cmd("Power1 ON")
+    tasmota.set_timer(pulse, /-> tasmota.cmd("Power1 OFF"))
+    tasmota.set_timer(pulse + self.pause_ms, def () self.busy = false end)
   end
 end
 
@@ -460,6 +404,7 @@ class LocalUI
   var last_rx       # timestamp of the last backend message
   var timeout_ms    # backend has to answer within this time
   var dim_in        # seconds from showing the clock until dimming
+  var last_time     # last time message of the backend, contains the room temperature
 
   def init(timeout)
     self.active = false
@@ -473,7 +418,9 @@ class LocalUI
   def send(payload)
     import string
     var f = string.split(payload, "~")
-    if f[0] == "timeout"
+    if f[0] == "time"
+      self.last_time = payload
+    elif f[0] == "timeout"
       payload = "timeout~" + str(settings.get("return_s"))
     elif f[0] == "dimmode"
       payload = self.dimmode(settings.get("dim_low"))
@@ -514,6 +461,7 @@ class LocalUI
     tasmota.remove_timer("lui")
     if self.active
       self.active = false
+      self.last_time = nil
       log("LocalUI: Backend is back", 2)
       # Makes the backend build up the display from scratch
       tasmota.publish_result('{"CustomRecv":"event,startup,55,eu"}', "RESULT")
@@ -546,6 +494,12 @@ class LocalUI
       end
       return
     end
+    # The display forgets the room temperature when it leaves the clock,
+    # the backend only sends it once a minute
+    if parts[1] == "renderCurrentPage" && self.page == "screensaver" && self.last_time
+      tasmota.remove_timer("luitime")
+      tasmota.set_timer(200, /-> self.resend_time(), "luitime")
+    end
     # The backend does not answer other events, e.g. swipes
     if !self.is_change(parts) && parts[1] != "startup" && parts[1] != "sleepReached" && !(size(parts) > 3 && parts[3] == "bExit")
       return
@@ -561,6 +515,12 @@ class LocalUI
     else
       tasmota.remove_timer("lui")
       tasmota.set_timer(self.timeout_ms, /-> self.takeover(parts), "lui")
+    end
+  end
+
+  def resend_time()
+    if !self.active && self.page == "screensaver"
+      nextion.send(self.last_time)
     end
   end
 
@@ -658,14 +618,12 @@ end
 
 settings = Settings()
 
-# Initialize ButtonHandler with 1500ms timeout 200ms debounce for Button1
-btn_handler = ButtonHandler(1500, 200)
+btn_handler = ButtonHandler()
 
 # Initialize Thermostat
 thermostat = Thermostat()
 
-# Add rule for Button1 toggle functionality
-tasmota.add_rule("Button1#State", /value -> btn_handler.handle_button(1, value))
+tasmota.add_rule("Button1#State", /value -> btn_handler.on_click(value))
 
 # Serve the display locally if the backend does not answer within 2s
 local_ui = LocalUI(2000)
@@ -752,7 +710,7 @@ tasmota.add_rule("Tele#ANALOG#Temperature1", set_temp) # rule to run set_temp on
 tasmota.cmd("Rule3 1") # needed until Berry bug fixed
 tasmota.cmd("WebLog 4")
 #tasmota.cmd("SetOption1 1") # allow button multipress
-#tasmota.cmd("SetOption13 1") # Allow immediate action on single button press
+tasmota.cmd("SetOption13 0") # 0: report double clicks, single clicks are reported after 0.5s
 tasmota.cmd("SetOption73 1") # 1: detach buttons from relays
 tasmota.cmd("ButtonDebounce 100") # Buttons Debounce 100ms
 tasmota.cmd("PulseTime1 15") # Relay1 always switches off after 1.5s, also when switched by Home Assistant

@@ -8,7 +8,7 @@ Fork of [blakadder/nspanel](https://github.com/blakadder/nspanel), see [Original
 - Thermostat page with setpoints in steps of 0.1°C
 - Thermostat, relays and settings in Home Assistant via MQTT
 - Local fallback: setpoint and on/off stay adjustable on the display if Home Assistant or the MQTT broker is down
-- Button1 triggers a 1.5 s pulse on Relay1
+- Button1 triggers a pulse on Relay1, 1.5 s for a single and 0.5 s for a double click
 
 ## Files
 
@@ -31,7 +31,7 @@ Fork of [blakadder/nspanel](https://github.com/blakadder/nspanel), see [Original
 | Button2 (right) | Unused, reserved for an MQTT message |
 | Internal NTC (GPIO38) | Room temperature |
 
-The script detaches the buttons from the relays (`SetOption73 1`).
+The script detaches the buttons from the relays (`SetOption73 1`) and enables the detection of double clicks (`SetOption13 0`).
 
 ## Installation
 Tested with Tasmota 15.2.0 (`tasmota32-nspanel`) and display protocol version 55.
@@ -107,7 +107,12 @@ nspanels:
 - Swipe from the left, right or top edge to return to the clock. This also happens without touch after the return time.
 
 ### Pulse on Relay1
-Pressing Button1 turns Relay1 on for 1.5 s, a second press within this time turns it off at once. `PulseTime1` applies the same limit when Home Assistant switches the relay.
+| Button1 | Pulse | Shutters |
+|---|---|---|
+| Single click | 1.5 s | all up |
+| Double click | 0.5 s | all down |
+
+A Siemens Logo evaluates the pulse length, its limit is 1.0 s. The pulse starts about 0.5 s after the click, because Tasmota waits for a second one. Clicks during a pulse and 0.7 s after it are ignored. When Home Assistant switches the relay on, `PulseTime1` ends the pulse after 1.5 s.
 
 ### Thermostat on Relay2
 - Heating turns on below setpoint minus hysteresis and off above setpoint plus hysteresis.

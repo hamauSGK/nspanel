@@ -54,7 +54,14 @@ nextion.send("time~12:00") chk("joBr99-Treiber sendet", tx[-1]==nextion.encode("
 var b = tasmota.rules["Button1#State"]
 var L = /-> tasmota.power[0]
 tasmota.timers=[]
-b(10) chk("Button: an", L()) tasmota.adv(500) b(10) chk("Button: 2. Druck aus", !L())
-tasmota.adv(200) b(10) tasmota.adv(1400) chk("Button: 3. Druck haelt 1,4 s", L())
-tasmota.adv(200) chk("Button: danach aus", !L())
+# Length of the pulse in steps of 50 ms
+def pulse() var n=0 while L() && n<5000 tasmota.adv(50) n+=50 end return n end
+b(10) chk("Button: Einzelklick 1,5 s", pulse()==1500)
+tasmota.adv(600) b(11) chk("Button: Sperre nach dem Impuls", !L())
+tasmota.adv(100) b(11) chk("Button: Doppelklick 0,5 s", pulse()==500)
+tasmota.adv(700) b(10) tasmota.adv(800) b(10) b(11) chk("Button: Klick im Impuls aendert ihn nicht", pulse()==700)
+tasmota.adv(700) for v:[3,12,13,15] b(v) end chk("Button: Halten und Mehrfachklick ohne Wirkung", !L())
+tasmota.power[0]=true b(11) tasmota.adv(600) chk("Button: Impuls aus HA wird nicht verkuerzt", L())
+tasmota.power[0]=false b(11) chk("Button: danach wieder frei", pulse()==500)
+chk("Doppelklick-Erkennung aktiv", tasmota.cmds.find("SetOption13 0") != nil)
 chk("TelePeriod 60", tasmota.cmds.find("TelePeriod 60") != nil)
