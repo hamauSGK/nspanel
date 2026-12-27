@@ -405,10 +405,12 @@ class LocalUI
   var timeout_ms    # backend has to answer within this time
   var dim_in        # seconds from showing the clock until dimming
   var last_time     # last time message of the backend, contains the room temperature
+  var shown         # weather and icons sent since the last page change
 
   def init(timeout)
     self.active = false
     self.page = "screensaver"
+    self.shown = {}
     self.last_rx = tasmota.millis()
     self.timeout_ms = timeout
     self.dim_in = settings.get("dim_s")
@@ -420,11 +422,16 @@ class LocalUI
     var f = string.split(payload, "~")
     if f[0] == "time"
       self.last_time = payload
+    elif f[0] == "weatherUpdate" || f[0] == "statusUpdate"
+      # The backend sends both twice after each page change
+      if self.shown.find(f[0]) == payload return end
+      self.shown[f[0]] = payload
     elif f[0] == "timeout"
       payload = "timeout~" + str(settings.get("return_s"))
     elif f[0] == "dimmode"
       payload = self.dimmode(settings.get("dim_low"))
     elif f[0] == "pageType"
+      self.shown = {}
       if f[1] != "screensaver"
         tasmota.remove_timer("luidim")
       elif self.page != "screensaver"
@@ -496,9 +503,8 @@ class LocalUI
     end
     # The display forgets the room temperature when it leaves the clock,
     # the backend only sends it once a minute
-    if parts[1] == "renderCurrentPage" && self.page == "screensaver" && self.last_time
-      tasmota.remove_timer("luitime")
-      tasmota.set_timer(200, /-> self.resend_time(), "luitime")
+    if parts[1] == "renderCurrentPage" && !self.active && self.page == "screensaver" && self.last_time
+      nextion.send(self.last_time)
     end
     # The backend does not answer other events, e.g. swipes
     if !self.is_change(parts) && parts[1] != "startup" && parts[1] != "sleepReached" && !(size(parts) > 3 && parts[3] == "bExit")
@@ -515,12 +521,6 @@ class LocalUI
     else
       tasmota.remove_timer("lui")
       tasmota.set_timer(self.timeout_ms, /-> self.takeover(parts), "lui")
-    end
-  end
-
-  def resend_time()
-    if !self.active && self.page == "screensaver"
-      nextion.send(self.last_time)
     end
   end
 

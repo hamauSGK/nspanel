@@ -48,7 +48,8 @@ Entscheidungen, Messungen und Fallstricke für die weitere Arbeit. Aufbau, Insta
 - Alle Nachrichten an das Display laufen durch `LocalUI.send()`. Dort ersetzt das Skript Zeiten und Helligkeit der App.
 - Rückkehr zur Uhr und Dimmen am Panel gemessen: 5,2 s und 10,3 s bei 5 s und 10 s Einstellung.
 - Das Ein/Aus-Symbol ist grün (an) oder rot (aus) und schaltet um.
-- Das Display vergisst beim Verlassen der Uhr die Raumtemperatur, die App schickt sie nur jede Minute oder bei Änderung. Das Skript wiederholt deshalb nach `renderCurrentPage` die letzte Zeitnachricht.
+- Das Display vergisst beim Verlassen der Uhr die Raumtemperatur, die App schickt sie nur jede Minute oder bei Änderung. Das Skript wiederholt deshalb bei `renderCurrentPage` die letzte Zeitnachricht.
+- Die App schickt Wetter und Symbole nach jedem Seitenwechsel zweimal, das war als Neuaufbau zu sehen. `LocalUI.send()` verwirft unveränderte Wiederholungen bis zum nächsten `pageType`.
 
 ### Einstellungen
 - Vorrang: in HA geänderter Wert (`_persist.json`), dann `nspanel_defaults.json`, dann der eingebaute Wert in `Settings.params`.

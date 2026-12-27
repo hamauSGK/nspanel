@@ -77,6 +77,12 @@ ui.on_event("event,buttonPress2,screensaver,bExit,1") ui.from_backend("pageType~
 ui.active=true ui.on_event("event,buttonPress2,,button") sent() tasmota.adv(9900) a=size(sent()) tasmota.adv(200) chk("Zurueckwischen im Notbetrieb: 10 s hell, dann dunkel", a==0 && has(sent(),"dimmode~5~"))
 # room temperature on the clock
 ui.active=false ui.from_backend("time~12:05~21.4°C") ui.from_backend("pageType~screensaver") sent()
-ui.on_event("event,renderCurrentPage") ui.on_event("event,renderCurrentPage") tasmota.adv(300) r=sent() chk("Raumtemperatur sofort wieder da, nur einmal", size(r)==1 && r[0]=="time~12:05~21.4°C")
-ui.on_event("event,renderCurrentPage") ui.from_backend("pageType~cardThermo") sent() tasmota.adv(300) chk("Karte inzwischen offen: nichts senden", size(sent())==0)
-ui.on_event("event,renderCurrentPage") tasmota.adv(300) chk("Auf der Karte keine Zeitnachricht", size(sent())==0)
+ui.on_event("event,renderCurrentPage") r=sent() chk("Raumtemperatur sofort wieder da", size(r)==1 && r[0]=="time~12:05~21.4°C")
+var i1="statusUpdate~~1~~2~~"
+for k:1..2 ui.from_backend(w) ui.from_backend(i1) end r=sent() chk("Wetter und Symbole nur einmal", size(r)==2 && r[0]==w && r[1]==i1)
+ui.from_backend("statusUpdate~~3~~2~~") chk("Geaendertes Symbol geht durch", size(sent())==1)
+ui.from_backend(i1) chk("Zurueck zum alten Symbol geht durch", size(sent())==1)
+ui.from_backend("pageType~screensaver") sent() ui.from_backend(w) ui.from_backend(i1) chk("Nach Seitenwechsel wieder gesendet", size(sent())==2)
+ui.from_backend("pageType~cardThermo") sent() ui.on_event("event,renderCurrentPage") chk("Auf der Karte keine Zeitnachricht", size(sent())==0)
+ui.active=true ui.show("screensaver") sent() ui.on_event("event,renderCurrentPage") chk("Notbetrieb: keine Zeitnachricht der App", size(sent())==0)
+ui.from_backend("time~12:06~") ui.from_backend("pageType~screensaver") sent() ui.from_backend(w) ui.from_backend(i1) chk("Nach dem Notbetrieb: Wetter und Symbole gesendet", size(sent())==2)
